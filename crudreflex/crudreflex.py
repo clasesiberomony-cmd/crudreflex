@@ -8,19 +8,12 @@ class CrudState(rx.State):
     productos: list[Producto] = []  
     data: dict
     estatus: str = ""
-
-    @rx.event(background=True)
-    async def get_all_productos(self): 
-        productodao = ProductoDAO()
-        lista = productodao.listarProductos()
-        productos = []
-        for prod in lista:
-            productos.append(Producto(id_producto=prod[0],clave=prod[1],descripcion=prod[2],existencia=prod[3],precio=prod[4]))
-
-        async with self:
-            self.productos = productos
-
-    
+    # Campos del producto que se va a editar
+    id_producto_edit: int = 0
+    clave_edit: str = ""
+    descripcion_edit: str = ""
+    existencia_edit: str = ""
+    precio_edit: str = ""
     
     async def handleNotify(self):
         print("Dentro de manejador...")
@@ -29,50 +22,90 @@ class CrudState(rx.State):
             self.estatus=""
             print("Tiempo de mensaje transcurrido")
 
+    @rx.event()
+    async def get_all_productos(self): 
+        productodao = ProductoDAO()
+        lista = productodao.listarProductos()
+        productos = []
+        for prod in lista:
+            productos.append(Producto(id_producto=prod[0],clave=prod[1],
+                                      descripcion=prod[2],
+                                      existencia=prod[3],precio=prod[4]))
+        async with self:
+            self.productos = productos
+
     
 
     @rx.event(background=True)
     async def crear_producto(self, data:dict):
+        
+        print('Agregado producto a la BD...')
+        print("Datos recibidos:",data)
+        productodao = ProductoDAO()
+        productodao.producto.clave = data['clave']
+        productodao.producto.descripcion = data['descripcion']
+        productodao.producto.precio = data['precio']
+        productodao.producto.existencia = data['existencia']
+        productodao.insertarProducto()
+        # 2) Refrescas la lista de productos en el estado
+        await self.get_all_productos()
+        
         async with self:
-            print('Agregado producto a la BD...')
-            print("Datos recibidos:",data)
-            productodao = ProductoDAO()
-            productodao.producto.clave = data['clave']
-            productodao.producto.descripcion = data['descripcion']
-            productodao.producto.existencia = data['existencia']
-            productodao.producto.precio = data['precio']
-            productodao.guardarProducto()            
             self.estatus = "Producto registrado"
+      
         await self.handleNotify()
 
+
+    @rx.event(background=True)
+    async def get_producto(self,clave:str): 
+        productodao = ProductoDAO()
+        lista = productodao.buscarProducto(clave)
+        print(lista)
+                
+        async with self:   
+            self.id_producto_edit = lista[0][0]
+            self.clave_edit = lista[0][1]
+            self.descripcion_edit = lista[0][2]
+            self.precio_edit = lista[0][3]
+            self.existencia_edit = lista[0][4]
+            self.estatus = "Producto encontrado"
+            print(self.clave_edit)
+        
+        
+        
     @rx.event(background=True)
     async def modificar_producto(self, data:dict):
-        async with self:
             print('Modificando producto a la BD...')
             print('Datos recibidos:',data)
 
             productodao = ProductoDAO()
-            productodao.producto.clave = data['clave']
-            productodao.producto.descripcion = data['descripcion']
-            productodao.producto.existencia = data['existencia']
-            productodao.producto.precio = data['precio']
-            productodao.actualizarProducto()
-
-            self.estatus = "Producto modificado"
-        await self.handleNotify()
-
+            productodao.producto.id_producto = self.id_producto_edit
+            productodao.producto.clave = data['clave_edit']
+            productodao.producto.descripcion = data['descripcion_edit']
+            productodao.producto.precio = data['precio_edit']
+            productodao.producto.existencia = data['existencia_edit']
+            productodao.modificarProducto()
+            # 2) Refrescas la lista de productos en el estado
+            await self.get_all_productos()
+            
+            async with self:
+                self.estatus = "Producto modificado"
+      
+            await self.handleNotify()
 
     @rx.event(background=True)
-    async def eliminar_producto(self, clave: str):
-        async with self:
+    async def eliminar_producto(self,id_producto:int):
             print('Eliminando producto a la BD...')
-            print('Datos recibidos:',clave)
+            print('ID del producto a eliminar:',id_producto)
             productodao = ProductoDAO()
-            productodao.eliminarProducto()
-
-            self.estatus = "Producto eliminado"
-        await self.handleNotify()    
-
+            productodao.eliminarProducto(id_producto)
+            # 2) Refrescas la lista de productos en el estado
+            await self.get_all_productos()
+            
+            async with self:
+                self.estatus = "Producto eliminado"
+      
+            await self.handleNotify()
 
 def index() -> rx.Component:
     # Welcome Page (Index)
@@ -113,7 +146,7 @@ def tabla_productos(lista_productos: list[Producto])->rx.Component:
             rx.table.row(
                 rx.table.column_header_cell('Clave'),
                 rx.table.column_header_cell('Descripción'),
-                rx.table.column_header_cell('Existencia'),                
+                rx.table.column_header_cell('Existencia'),
                 rx.table.column_header_cell('Precio'),
                 rx.table.column_header_cell('Acción'),
             )
@@ -131,7 +164,7 @@ def fila_tabla(producto: Producto) -> rx.Component:
         rx.table.cell(producto.precio),
         rx.table.cell(rx.hstack(
             crear_dialogo_modificar_producto(producto.clave),
-            crear_dialogo_eliminar_producto(producto.clave),
+            crear_dialogo_eliminar_producto(producto.id_producto),
         )
        )
     )
@@ -162,7 +195,8 @@ def crear_dialogo_nuevo_producto() -> rx.Component:
 
 def crear_dialogo_modificar_producto(clave: str) -> rx.Component:
     return rx.dialog.root(
-        rx.dialog.trigger(rx.button(rx.icon('pencil'))),
+        rx.dialog.trigger(rx.button(rx.icon('pencil'),
+                                    on_click=CrudState.get_producto(clave))),
         rx.dialog.content(
             rx.flex(
                 rx.dialog.title('Modificar producto'),
@@ -190,7 +224,6 @@ def formulario_crear_producto() -> rx.Component:
                 rx.input(placeholder='Descripción',name='descripcion'),
                 rx.input(placeholder='Existencia',name='existencia'),
                 rx.input(placeholder='Precio',name='precio'),
-
                 rx.dialog.close(rx.button('Guardar',type='submit')
             ),
           ),on_submit=CrudState.crear_producto,
@@ -199,15 +232,19 @@ def formulario_crear_producto() -> rx.Component:
 def formulario_modificar_producto() -> rx.Component:
         return rx.form(
             rx.vstack(
-                rx.input(name='clave',),
-                rx.input(name='descripcion'),
-                rx.input(name='existencia'),
-                rx.input(name='precio'),
-                rx.dialog.close(rx.button('Modificar',type='submit')),
+                rx.input(placeholder='Clave',name='clave_edit',
+                         value=CrudState.clave_edit,
+                         read_only=True),
+                rx.input(placeholder='Descripción',name='descripcion_edit',value=CrudState.descripcion_edit,
+                                                  on_change=CrudState.set_descripcion_edit,),
+                rx.input(placeholder='Existencia',name='existencia_edit',value=CrudState.existencia_edit,on_change=CrudState.set_existencia_edit,),
+                rx.input(placeholder='Precio',name='precio_edit',value=CrudState.precio_edit,on_change=CrudState.set_precio_edit,),
+                rx.dialog.close(rx.button('Modificar',type='submit')
+            ),
           ),on_submit=CrudState.modificar_producto,
         )
 
-def crear_dialogo_eliminar_producto(clave: str) -> rx.Component:
+def crear_dialogo_eliminar_producto(id_producto:int) -> rx.Component:
     return rx.dialog.root(
         rx.dialog.trigger(rx.button(rx.icon('trash-2'),color_scheme='red')),
         rx.dialog.content(
@@ -222,7 +259,7 @@ def crear_dialogo_eliminar_producto(clave: str) -> rx.Component:
                 rx.dialog.close(rx.button('Cancelar',color_scheme='gray',variant='soft')
                 ),
                 rx.dialog.close(rx.button('Confirmar',
-                                          on_click=CrudState.eliminar_producto(clave),
+                                          on_click=CrudState.eliminar_producto(id_producto),
                                           color_scheme='gray',variant='soft'),
                 ),
                 spacing='3',
